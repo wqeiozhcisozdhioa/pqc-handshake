@@ -1,0 +1,1186 @@
+diff --git a/conf/Makefile.am b/conf/Makefile.am
+index 5b90e00dec..d3db92f99d 100644
+--- a/conf/Makefile.am
++++ b/conf/Makefile.am
+@@ -79,6 +79,7 @@ plugins = \
+ 	plugins/lookip.opt \
+ 	plugins/openssl.opt \
+ 	plugins/openxpki.opt \
++	plugins/oqs.opt \
+ 	plugins/osx-attr.opt \
+ 	plugins/p-cscf.opt \
+ 	plugins/pkcs11.opt \
+diff --git a/configure.ac b/configure.ac
+index 49c4e2f8a2..5f75198670 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -148,6 +148,7 @@ ARG_ENABL_SET([md4],            [enable MD4 software implementation plugin.])
+ ARG_ENABL_SET([md5],            [enable MD5 software implementation plugin.])
+ ARG_ENABL_SET([mgf1],           [enable the MGF1 software implementation plugin.])
+ ARG_ENABL_SET([ml],             [enable Module-Lattice-based crypto (ML-KEM) plugin.])
++ARG_ENABL_SET([oqs],            [enable post-quantum crypto (ML-KEM/HQC) via liboqs plugin.])
+ ARG_DISBL_SET([nonce],          [disable nonce generation plugin.])
+ ARG_DISBL_SET([openssl],        [disable the OpenSSL crypto plugin.])
+ ARG_ENABL_SET([wolfssl],        [enables the wolfSSL crypto plugin.])
+@@ -1213,6 +1214,13 @@ if test x$wolfssl = xtrue; then
+ 	AC_SUBST(wolfssl_LIBS)
+ fi
+ 
++if test x$oqs = xtrue; then
++	PKG_CHECK_MODULES(liboqs, [liboqs],
++		[AC_SUBST(liboqs_CFLAGS)
++		 AC_SUBST(liboqs_LIBS)],
++		[AC_MSG_ERROR([liboqs library not found. Install liboqs-dev or build from source.])])
++fi
++
+ if test x$gcrypt = xtrue; then
+ 	AC_CHECK_LIB([gcrypt],[gcry_control],[LIBS="$LIBS"],[AC_MSG_ERROR([gcrypt library not found])],[-lgpg-error])
+ 	AC_CHECK_HEADER([gcrypt.h],,[AC_MSG_ERROR([gcrypt header gcrypt.h not found!])])
+@@ -1591,6 +1599,7 @@ ADD_PLUGIN([ctr],                  [s charon scripts nm cmd])
+ ADD_PLUGIN([ccm],                  [s charon scripts nm cmd])
+ ADD_PLUGIN([gcm],                  [s charon scripts nm cmd])
+ ADD_PLUGIN([ml],                   [s charon scripts nm cmd])
++ADD_PLUGIN([oqs],                  [s charon pki scripts nm cmd])
+ ADD_PLUGIN([drbg],                 [s charon pki scripts nm cmd])
+ ADD_PLUGIN([curl],                 [s charon pki scripts nm cmd])
+ ADD_PLUGIN([files],                [s charon pki scripts nm cmd])
+@@ -1759,6 +1768,7 @@ AM_CONDITIONAL(USE_GCM, test x$gcm = xtrue)
+ AM_CONDITIONAL(USE_AF_ALG, test x$af_alg = xtrue)
+ AM_CONDITIONAL(USE_DRBG, test x$drbg = xtrue)
+ AM_CONDITIONAL(USE_ML, test x$ml = xtrue)
++AM_CONDITIONAL(USE_OQS, test x$oqs = xtrue)
+ 
+ #  charon plugins
+ # ----------------
+@@ -2040,6 +2050,7 @@ AC_CONFIG_FILES([
+ 	src/libstrongswan/plugins/af_alg/Makefile
+ 	src/libstrongswan/plugins/drbg/Makefile
+ 	src/libstrongswan/plugins/ml/Makefile
++	src/libstrongswan/plugins/oqs/Makefile
+ 	src/libstrongswan/plugins/test_vectors/Makefile
+ 	src/libstrongswan/tests/Makefile
+ 	src/libipsec/Makefile
+diff --git a/src/libcharon/sa/ike_sa.c b/src/libcharon/sa/ike_sa.c
+index 319eca02e6..24615fad67 100644
+--- a/src/libcharon/sa/ike_sa.c
++++ b/src/libcharon/sa/ike_sa.c
+@@ -43,6 +43,9 @@
+ #include <sys/stat.h>
+ #include <errno.h>
+ #include <time.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <inttypes.h>
+ 
+ #include "ike_sa.h"
+ 
+@@ -919,6 +922,36 @@ METHOD(ike_sa_t, set_state, void,
+ 			if (this->state == IKE_CONNECTING ||
+ 				this->state == IKE_PASSIVE)
+ 			{
++				/* APR Day-0: daemon-level IKE_ESTABLISHED timestamp.
++				 * Two clocks: MONOTONIC_RAW + REALTIME (REALTIME aligns with pcap).
++				 * Guarded inside CONNECTING|PASSIVE so rekey paths don't emit.
++				 * Lock-free single append; <PIPE_BUF write is atomic per POSIX. */
++				{
++					static int _apr_fd = -2;
++					if (_apr_fd == -2) {
++						_apr_fd = open("/dev/shm/charon_established.log",
++						               O_WRONLY|O_CREAT|O_APPEND, 0644);
++					}
++					if (_apr_fd >= 0) {
++						struct timespec _mt, _rt;
++						clock_gettime(CLOCK_MONOTONIC_RAW, &_mt);
++						clock_gettime(CLOCK_REALTIME,      &_rt);
++						char _buf[224];
++						int _n = snprintf(_buf, sizeof(_buf),
++						    "spi_i=%016" PRIx64 " spi_r=%016" PRIx64
++						    " mono_ns=%llu real_ns=%llu init=%d uid=%u\n",
++						    this->ike_sa_id->get_initiator_spi(this->ike_sa_id),
++						    this->ike_sa_id->get_responder_spi(this->ike_sa_id),
++						    (unsigned long long)((uint64_t)_mt.tv_sec*1000000000ULL + _mt.tv_nsec),
++						    (unsigned long long)((uint64_t)_rt.tv_sec*1000000000ULL + _rt.tv_nsec),
++						    this->ike_sa_id->is_initiator(this->ike_sa_id) ? 1 : 0,
++						    this->unique_id);
++						if (_n > 0 && _n < (int)sizeof(_buf)) {
++							ssize_t _w = write(_apr_fd, _buf, _n); (void)_w;
++						}
++					}
++				}
++
+ 				job_t *job;
+ 				uint32_t t;
+ 
+diff --git a/src/libcharon/sa/ikev2/authenticators/pubkey_authenticator.c b/src/libcharon/sa/ikev2/authenticators/pubkey_authenticator.c
+index 3f53bc1b24..dc03626c30 100644
+--- a/src/libcharon/sa/ikev2/authenticators/pubkey_authenticator.c
++++ b/src/libcharon/sa/ikev2/authenticators/pubkey_authenticator.c
+@@ -23,6 +23,13 @@
+ #include <sa/ikev2/keymat_v2.h>
+ #include <asn1/asn1.h>
+ #include <asn1/oid.h>
++#include <time.h>
++
++/* APR timing instrumentation */
++static inline uint64_t apr_now_ns(void) {
++    struct timespec t; clock_gettime(CLOCK_MONOTONIC_RAW, &t);
++    return (uint64_t)t.tv_sec * 1000000000ULL + (uint64_t)t.tv_nsec;
++}
+ #include <collections/array.h>
+ #include <credentials/certificates/x509.h>
+ 
+@@ -336,8 +343,16 @@ static status_t sign_signature_auth(private_pubkey_authenticator_t *this,
+ 		enumerator = array_create_enumerator(schemes);
+ 		while (enumerator->enumerate(enumerator, &params))
+ 		{
+-			if (!private->sign(private, params->scheme, params->params, octets,
+-							   &auth_data) ||
++			uint64_t _apr_t0 = apr_now_ns();
++			bool _apr_signed = private->sign(private, params->scheme, params->params, octets, &auth_data);
++			uint64_t _apr_t1 = apr_now_ns();
++			{
++				ike_sa_id_t *_apr_id = this->ike_sa->get_id(this->ike_sa);
++				DBG1(DBG_IKE, "TIMING op=sig_sign role=%s ns=%llu scheme=%N",
++					_apr_id->is_initiator(_apr_id) ? "init" : "resp",
++					(unsigned long long)(_apr_t1 - _apr_t0), signature_scheme_names, params->scheme);
++			}
++			if (!_apr_signed ||
+ 				!build_signature_auth_data(&auth_data, params))
+ 			{
+ 				DBG2(DBG_IKE, "unable to create %N signature for %N key",
+@@ -645,8 +660,16 @@ METHOD(authenticator_t, process, status_t,
+ 													key_type, id, auth, online);
+ 	while (enumerator->enumerate(enumerator, &public, &current_auth))
+ 	{
+-		if (public->verify(public, params->scheme, params->params, octets,
+-						   auth_data) &&
++		uint64_t _apr_t0 = apr_now_ns();
++		bool _apr_verified = public->verify(public, params->scheme, params->params, octets, auth_data);
++		uint64_t _apr_t1 = apr_now_ns();
++		{
++			ike_sa_id_t *_apr_id = this->ike_sa->get_id(this->ike_sa);
++			DBG1(DBG_IKE, "TIMING op=sig_verify role=%s ns=%llu scheme=%N",
++				_apr_id->is_initiator(_apr_id) ? "init" : "resp",
++				(unsigned long long)(_apr_t1 - _apr_t0), signature_scheme_names, params->scheme);
++		}
++		if (_apr_verified &&
+ 			is_compliant_cert(current_auth))
+ 		{
+ 			if (auth_method != AUTH_DS)
+diff --git a/src/libcharon/sa/ikev2/tasks/ike_init.c b/src/libcharon/sa/ikev2/tasks/ike_init.c
+index 44a89f9eb2..7fc20ad312 100644
+--- a/src/libcharon/sa/ikev2/tasks/ike_init.c
++++ b/src/libcharon/sa/ikev2/tasks/ike_init.c
+@@ -25,6 +25,16 @@
+ #include <bio/bio_writer.h>
+ #include <sa/ikev2/keymat_v2.h>
+ #include <crypto/key_exchange.h>
++#include <time.h>
++#include <stdio.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <inttypes.h>
++
++static inline uint64_t apr_now_ns_ke(void) {
++    struct timespec t; clock_gettime(CLOCK_MONOTONIC_RAW, &t);
++    return (uint64_t)t.tv_sec * 1000000000ULL + (uint64_t)t.tv_nsec;
++}
+ #include <crypto/hashers/hash_algorithm_set.h>
+ #include <encoding/payloads/sa_payload.h>
+ #include <encoding/payloads/ke_payload.h>
+@@ -647,8 +657,15 @@ static void process_ke_payload(private_ike_init_t *this, ke_payload_t *ke)
+ 
+ 	if (this->ke && !this->ke_failed)
+ 	{
+-		this->ke_failed = !this->ke->set_public_key(this->ke,
++		uint64_t _apr_t0 = apr_now_ns_ke();
++		bool _apr_ok = this->ke->set_public_key(this->ke,
+ 												ke->get_key_exchange_data(ke));
++		uint64_t _apr_t1 = apr_now_ns_ke();
++		DBG1(DBG_IKE, "TIMING op=ke_set_public role=%s ns=%llu method=%d",
++			this->initiator ? "init" : "resp",
++			(unsigned long long)(_apr_t1 - _apr_t0),
++			(int)this->ke->get_method(this->ke));
++		this->ke_failed = !_apr_ok;
+ 	}
+ }
+ 
+@@ -833,6 +850,35 @@ METHOD(task_t, build_i, status_t,
+ {
+ 	ike_cfg_t *ike_cfg;
+ 
++	/* Initial-IKE internal start.  Exclude retries and IKE rekey tasks. */
++	if (this->initiator && this->retry == 0 && !this->ke && !this->old_sa)
++	{
++		static int _apr_start_fd = -2;
++		if (_apr_start_fd == -2)
++		{
++			_apr_start_fd = open("/dev/shm/charon_start.log",
++								 O_WRONLY|O_CREAT|O_APPEND, 0644);
++		}
++		if (_apr_start_fd >= 0)
++		{
++			struct timespec _mt;
++			ike_sa_id_t *_id = this->ike_sa->get_id(this->ike_sa);
++			char _buf[160];
++			int _n;
++
++			clock_gettime(CLOCK_MONOTONIC_RAW, &_mt);
++			_n = snprintf(_buf, sizeof(_buf),
++				"spi_i=%016" PRIx64 " mono_ns=%llu init=1 uid=%u\n",
++				_id->get_initiator_spi(_id),
++				(unsigned long long)((uint64_t)_mt.tv_sec * 1000000000ULL + _mt.tv_nsec),
++				this->ike_sa->get_unique_id(this->ike_sa));
++			if (_n > 0 && _n < (int)sizeof(_buf))
++			{
++				ssize_t _w = write(_apr_start_fd, _buf, _n); (void)_w;
++			}
++		}
++	}
++
+ 	ike_cfg = this->ike_sa->get_ike_cfg(this->ike_sa);
+ 
+ 	DBG0(DBG_IKE, "initiating IKE_SA %s[%d] to %H",
+diff --git a/src/libstrongswan/Makefile.am b/src/libstrongswan/Makefile.am
+index 79d94be9b8..bf5f9e8542 100644
+--- a/src/libstrongswan/Makefile.am
++++ b/src/libstrongswan/Makefile.am
+@@ -690,6 +690,13 @@ if MONOLITHIC
+ endif
+ endif
+ 
++if USE_OQS
++  SUBDIRS += plugins/oqs
++if MONOLITHIC
++  libstrongswan_la_LIBADD += plugins/oqs/libstrongswan-oqs.la
++endif
++endif
++
+ if USE_TEST_VECTORS
+   SUBDIRS += plugins/test_vectors
+ if MONOLITHIC
+diff --git a/src/libstrongswan/asn1/asn1.c b/src/libstrongswan/asn1/asn1.c
+index 866b3c8575..29bfeff012 100644
+--- a/src/libstrongswan/asn1/asn1.c
++++ b/src/libstrongswan/asn1/asn1.c
+@@ -58,6 +58,12 @@ chunk_t asn1_algorithmIdentifier(int oid)
+ 		case OID_ECDSA_WITH_SHA512:
+ 		case OID_ED25519:
+ 		case OID_ED448:
++		case OID_ML_DSA_44:
++		case OID_ML_DSA_65:
++		case OID_ML_DSA_87:
++		case OID_SLH_DSA_SHA2_128F:
++		case OID_FALCON_512:
++		case OID_FALCON_1024:
+ 			parameters = chunk_empty;
+ 			break;
+ 		default:
+diff --git a/src/libstrongswan/asn1/oid.txt b/src/libstrongswan/asn1/oid.txt
+index b9c3189cd2..f4d8a5e3ce 100644
+--- a/src/libstrongswan/asn1/oid.txt
++++ b/src/libstrongswan/asn1/oid.txt
+@@ -221,6 +221,8 @@
+             0xA0             ""
+               0x2A           "ITA"
+                 0x01         "strongSwan"				OID_STRONGSWAN
++                  0x01       "id-falcon-512"			OID_FALCON_512
++                  0x02       "id-falcon-1024"			OID_FALCON_1024
+                 0x02         "cps"
+          0x89               ""
+             0x31             ""
+@@ -450,6 +452,10 @@
+                 0x0E         "id-rsassa-pkcs1v15-with-sha3-256"	OID_RSASSA_PKCS1V15_WITH_SHA3_256
+                 0x0F         "id-rsassa-pkcs1v15-with-sha3-384"	OID_RSASSA_PKCS1V15_WITH_SHA3_384
+                 0x10         "id-rsassa-pkcs1v15-with-sha3-512"	OID_RSASSA_PKCS1V15_WITH_SHA3_512
++                0x11         "id-ml-dsa-44"				OID_ML_DSA_44
++                0x12         "id-ml-dsa-65"				OID_ML_DSA_65
++                0x13         "id-ml-dsa-87"				OID_ML_DSA_87
++                0x15         "id-slh-dsa-sha2-128f"			OID_SLH_DSA_SHA2_128F
+         0x86                 ""
+           0xf8               ""
+             0x42             "netscape"
+diff --git a/src/libstrongswan/credentials/keys/public_key.c b/src/libstrongswan/credentials/keys/public_key.c
+index 927e6f53ca..ad5b317cd2 100644
+--- a/src/libstrongswan/credentials/keys/public_key.c
++++ b/src/libstrongswan/credentials/keys/public_key.c
+@@ -21,16 +21,22 @@
+ #include "public_key.h"
+ #include "signature_params.h"
+ 
+-ENUM(key_type_names, KEY_ANY, KEY_ED448,
++ENUM(key_type_names, KEY_ANY, KEY_FALCON_1024,
+ 	"ANY",
+ 	"RSA",
+ 	"ECDSA",
+ 	"DSA",
+ 	"ED25519",
+ 	"ED448",
++	"ML_DSA_44",
++	"ML_DSA_65",
++	"ML_DSA_87",
++	"SLH_DSA_128F",
++	"FALCON_512",
++	"FALCON_1024",
+ );
+ 
+-ENUM(signature_scheme_names, SIGN_UNKNOWN, SIGN_ED448,
++ENUM(signature_scheme_names, SIGN_UNKNOWN, SIGN_FALCON_1024,
+ 	"UNKNOWN",
+ 	"RSA_EMSA_PKCS1_NULL",
+ 	"RSA_EMSA_PKCS1_MD5",
+@@ -54,6 +60,12 @@ ENUM(signature_scheme_names, SIGN_UNKNOWN, SIGN_ED448,
+ 	"ECDSA-521",
+ 	"ED25519",
+ 	"ED448",
++	"ML_DSA_44",
++	"ML_DSA_65",
++	"ML_DSA_87",
++	"SLH_DSA_128F",
++	"FALCON_512",
++	"FALCON_1024",
+ );
+ 
+ ENUM(encryption_scheme_names, ENCRYPT_UNKNOWN, ENCRYPT_RSA_OAEP_SHA512,
+@@ -157,10 +169,114 @@ signature_scheme_t signature_scheme_from_oid(int oid)
+ 			return SIGN_ED25519;
+ 		case OID_ED448:
+ 			return SIGN_ED448;
++		case OID_ML_DSA_44:
++			return SIGN_ML_DSA_44;
++		case OID_ML_DSA_65:
++			return SIGN_ML_DSA_65;
++		case OID_ML_DSA_87:
++			return SIGN_ML_DSA_87;
++		case OID_SLH_DSA_SHA2_128F:
++			return SIGN_SLH_DSA_SHA2_128F;
++		case OID_FALCON_512:
++			return SIGN_FALCON_512;
++		case OID_FALCON_1024:
++			return SIGN_FALCON_1024;
+ 	}
+ 	return SIGN_UNKNOWN;
+ }
+ 
++/*
++ * Defined in header.
++ */
++int key_type_to_oid(key_type_t type)
++{
++	switch (type)
++	{
++		case KEY_ED25519:
++			return OID_ED25519;
++		case KEY_ED448:
++			return OID_ED448;
++		case KEY_ML_DSA_44:
++			return OID_ML_DSA_44;
++		case KEY_ML_DSA_65:
++			return OID_ML_DSA_65;
++		case KEY_ML_DSA_87:
++			return OID_ML_DSA_87;
++		case KEY_SLH_DSA_SHA2_128F:
++			return OID_SLH_DSA_SHA2_128F;
++		case KEY_FALCON_512:
++			return OID_FALCON_512;
++		case KEY_FALCON_1024:
++			return OID_FALCON_1024;
++		case KEY_ECDSA:
++			return OID_EC_PUBLICKEY;
++		default:
++			return OID_UNKNOWN;
++	}
++}
++
++/*
++ * Defined in header.
++ */
++key_type_t key_type_from_oid(int oid)
++{
++	switch (oid)
++	{
++		case OID_ED25519:
++			return KEY_ED25519;
++		case OID_ED448:
++			return KEY_ED448;
++		case OID_ML_DSA_44:
++			return KEY_ML_DSA_44;
++		case OID_ML_DSA_65:
++			return KEY_ML_DSA_65;
++		case OID_ML_DSA_87:
++			return KEY_ML_DSA_87;
++		case OID_SLH_DSA_SHA2_128F:
++			return KEY_SLH_DSA_SHA2_128F;
++		case OID_FALCON_512:
++			return KEY_FALCON_512;
++		case OID_FALCON_1024:
++			return KEY_FALCON_1024;
++		case OID_EC_PUBLICKEY:
++			return KEY_ECDSA;
++		case OID_RSA_ENCRYPTION:
++		case OID_RSAES_OAEP:
++		case OID_RSASSA_PSS:
++			return KEY_RSA;
++		default:
++			return KEY_ANY;
++	}
++}
++
++/*
++ * Defined in header.
++ */
++int get_public_key_size(key_type_t type)
++{
++	switch (type)
++	{
++		case KEY_ED25519:
++			return   32;
++		case KEY_ED448:
++			return   57;
++		case KEY_ML_DSA_44:
++			return 1312;
++		case KEY_ML_DSA_65:
++			return 1952;
++		case KEY_ML_DSA_87:
++			return 2592;
++		case KEY_SLH_DSA_SHA2_128F:
++			return   32;
++		case KEY_FALCON_512:
++			return  897;
++		case KEY_FALCON_1024:
++			return 1793;
++		default:
++			return 0;
++	}
++}
++
+ /*
+  * Defined in header.
+  */
+@@ -209,6 +325,18 @@ int signature_scheme_to_oid(signature_scheme_t scheme)
+ 			return OID_ED25519;
+ 		case SIGN_ED448:
+ 			return OID_ED448;
++		case SIGN_ML_DSA_44:
++			return OID_ML_DSA_44;
++		case SIGN_ML_DSA_65:
++			return OID_ML_DSA_65;
++		case SIGN_ML_DSA_87:
++			return OID_ML_DSA_87;
++		case SIGN_SLH_DSA_SHA2_128F:
++			return OID_SLH_DSA_SHA2_128F;
++		case SIGN_FALCON_512:
++			return OID_FALCON_512;
++		case SIGN_FALCON_1024:
++			return OID_FALCON_1024;
+ 	}
+ 	return OID_UNKNOWN;
+ }
+@@ -245,8 +373,14 @@ static struct {
+ 	{ KEY_ECDSA, 256, { .scheme = SIGN_ECDSA_WITH_SHA256_DER }},
+ 	{ KEY_ECDSA, 384, { .scheme = SIGN_ECDSA_WITH_SHA384_DER }},
+ 	{ KEY_ECDSA,   0, { .scheme = SIGN_ECDSA_WITH_SHA512_DER }},
+-	{ KEY_ED25519, 0, { .scheme = SIGN_ED25519 }},
+-	{ KEY_ED448,   0, { .scheme = SIGN_ED448 }},
++	{ KEY_ED25519,   0, { .scheme = SIGN_ED25519 }},
++	{ KEY_ED448,     0, { .scheme = SIGN_ED448 }},
++	{ KEY_ML_DSA_44, 0, { .scheme = SIGN_ML_DSA_44 }},
++	{ KEY_ML_DSA_65, 0, { .scheme = SIGN_ML_DSA_65 }},
++	{ KEY_ML_DSA_87, 0, { .scheme = SIGN_ML_DSA_87 }},
++	{ KEY_SLH_DSA_SHA2_128F, 0, { .scheme = SIGN_SLH_DSA_SHA2_128F }},
++	{ KEY_FALCON_512, 0, { .scheme = SIGN_FALCON_512 }},
++	{ KEY_FALCON_1024, 0, { .scheme = SIGN_FALCON_1024 }},
+ };
+ 
+ /**
+@@ -335,6 +469,18 @@ key_type_t key_type_from_signature_scheme(signature_scheme_t scheme)
+ 			return KEY_ED25519;
+ 		case SIGN_ED448:
+ 			return KEY_ED448;
++		case SIGN_ML_DSA_44:
++			return KEY_ML_DSA_44;
++		case SIGN_ML_DSA_65:
++			return KEY_ML_DSA_65;
++		case SIGN_ML_DSA_87:
++			return KEY_ML_DSA_87;
++		case SIGN_SLH_DSA_SHA2_128F:
++			return KEY_SLH_DSA_SHA2_128F;
++		case SIGN_FALCON_512:
++			return KEY_FALCON_512;
++		case SIGN_FALCON_1024:
++			return KEY_FALCON_1024;
+ 	}
+ 	return KEY_ANY;
+ }
+diff --git a/src/libstrongswan/credentials/keys/public_key.h b/src/libstrongswan/credentials/keys/public_key.h
+index 32a41cf9cb..d6ae2c4912 100644
+--- a/src/libstrongswan/credentials/keys/public_key.h
++++ b/src/libstrongswan/credentials/keys/public_key.h
+@@ -45,9 +45,20 @@ enum key_type_t {
+ 	/** DSA */
+ 	KEY_DSA     = 3,
+ 	/** Ed25519 PureEdDSA instance as in RFC 8032 */
+-	KEY_ED25519 = 4,
++	KEY_ED25519   = 4,
+ 	/** Ed448   PureEdDSA instance as in RFC 8032 */
+-	KEY_ED448   = 5,
++	KEY_ED448     = 5,
++	/** ML-DSA-44 as in FIPS 204 */
++	KEY_ML_DSA_44 = 6,
++	/** ML-DSA-65 as in FIPS 204 */
++	KEY_ML_DSA_65 = 7,
++	/** ML-DSA-87 as in FIPS 204 */
++	KEY_ML_DSA_87 = 8,
++	/** SLH-DSA-SHA2-128f as in FIPS 205 */
++	KEY_SLH_DSA_SHA2_128F = 9,
++	/** Falcon (experimental OID; FN-DSA not yet standardised) */
++	KEY_FALCON_512 = 10,
++	KEY_FALCON_1024 = 11,
+ };
+ 
+ /**
+@@ -109,6 +120,17 @@ enum signature_scheme_t {
+ 	SIGN_ED25519,
+ 	/** PureEdDSA on Curve448 as in RFC 8410                           */
+ 	SIGN_ED448,
++	/** Pure ML-DSA-44 as in FIPS 204                                  */
++	SIGN_ML_DSA_44,
++	/** Pure ML-DSA-65 as in FIPS 204                                  */
++	SIGN_ML_DSA_65,
++	/** Pure ML-DSA-87 as in FIPS 204                                  */
++	SIGN_ML_DSA_87,
++	/** Pure SLH-DSA-SHA2-128f as in FIPS 205                          */
++	SIGN_SLH_DSA_SHA2_128F,
++	/** Falcon (experimental)                                        */
++	SIGN_FALCON_512,
++	SIGN_FALCON_1024,
+ };
+ 
+ /**
+@@ -251,6 +273,30 @@ bool public_key_equals(public_key_t *public, public_key_t *other);
+  */
+ bool public_key_has_fingerprint(public_key_t *public, chunk_t fingerprint);
+ 
++/**
++ * Return OID for a given key type
++ *
++ * @param type		type of the key
++ * @return			OID
++ */
++int key_type_to_oid(key_type_t type);
++
++/**
++ * Return key type for a given OID
++ *
++ * @param oid		OID
++ * @return			type of the key
++ */
++key_type_t key_type_from_oid(int oid);
++
++/**
++ * Return the public key size in octets for key types with fixed sizes.
++ *
++ * @param type			type of the key
++ * @return				public key size in octets
++ */
++int get_public_key_size(key_type_t type);
++
+ /**
+  * Conversion of ASN.1 signature or hash OID to signature scheme.
+  *
+diff --git a/src/libstrongswan/credentials/keys/signature_params.c b/src/libstrongswan/credentials/keys/signature_params.c
+index 5a391df893..9dd9b33393 100644
+--- a/src/libstrongswan/credentials/keys/signature_params.c
++++ b/src/libstrongswan/credentials/keys/signature_params.c
+@@ -407,3 +407,50 @@ bool rsa_pss_params_build(rsa_pss_params_t *params, chunk_t *asn1)
+ 				trfd.len ? asn1_wrap(ASN1_CONTEXT_C_3, "m", trfd) : chunk_empty);
+ 	return TRUE;
+ }
++
++/**
++ * Maximum length of the context string.
++ */
++#define PQC_MAX_CTX_LEN  255
++
++/*
++ * Described in header
++ */
++bool pqc_params_create(pqc_params_t *p_in, pqc_params_t *p_out)
++{
++	if (p_in == NULL)
++	{
++		p_out->deterministic = FALSE;
++
++		p_out->pre_ctx = chunk_alloc(2);
++		p_out->pre_ctx.ptr[0] = 0x00;
++		p_out->pre_ctx.ptr[1] = 0x00;
++	}
++	else
++	{
++		p_out->deterministic = p_in->deterministic;
++
++		if (p_in->ctx.len > PQC_MAX_CTX_LEN)
++		{
++			DBG1(DBG_LIB, "error: context length of PQC signature is %u bytes, "
++						  "larger than the maximum of %u bytes",
++						  p_in->ctx.len, PQC_MAX_CTX_LEN);
++			return FALSE;
++		}
++		p_out->pre_ctx = chunk_alloc(2 + p_in->ctx.len);
++		p_out->pre_ctx.ptr[0] = 0x00;
++		p_out->pre_ctx.ptr[1] = (uint8_t)p_in->ctx.len;
++		memcpy(p_out->pre_ctx.ptr + 2, p_in->ctx.ptr, p_in->ctx.len);
++	}
++	p_out->ctx = chunk_skip(p_out->pre_ctx, 2);
++
++	return TRUE;
++}
++
++/*
++ * Described in header
++ */
++void pqc_params_free(pqc_params_t *params)
++{
++	chunk_free(&params->pre_ctx);
++}
+diff --git a/src/libstrongswan/credentials/keys/signature_params.h b/src/libstrongswan/credentials/keys/signature_params.h
+index 19ce82c30d..e8d314cdba 100644
+--- a/src/libstrongswan/credentials/keys/signature_params.h
++++ b/src/libstrongswan/credentials/keys/signature_params.h
+@@ -24,6 +24,7 @@
+ 
+ typedef struct signature_params_t signature_params_t;
+ typedef struct rsa_pss_params_t rsa_pss_params_t;
++typedef struct pqc_params_t pqc_params_t;
+ 
+ #include <crypto/hashers/hasher.h>
+ 
+@@ -142,4 +143,32 @@ bool rsa_pss_params_build(rsa_pss_params_t *params, chunk_t *asn1);
+  */
+ bool rsa_pss_params_set_salt_len(rsa_pss_params_t *params, size_t modbits);
+ 
++/**
++ * Parameters for Post Quantum Cryptography (PQC) signature schemes
++ */
++struct pqc_params_t {
++	/** Use deterministic signature */
++	bool deterministic;
++	/** Context string */
++	chunk_t ctx;
++	/** Context string with length prefix */
++	chunk_t pre_ctx;
++};
++
++/**
++ * Set PQC signature params, allocating context string with length prefix
++ *
++ * @param p_in		input PQC signature params, use defaults if NULL
++ * @param p_out		output PQC signature params
++ * @return			TRUE if successfully created
++ */
++bool pqc_params_create(pqc_params_t *p_in, pqc_params_t *p_out);
++
++/**
++ * Free allocated context string with length prefix in PQC signature params
++ *
++ * @param params	PQC signature params to be freed
++ */
++void pqc_params_free(pqc_params_t *params);
++
+ #endif /** SIGNATURE_PARAMS_H_ @}*/
+diff --git a/src/libstrongswan/crypto/hashers/hasher.c b/src/libstrongswan/crypto/hashers/hasher.c
+index 444a59c5f0..3c16089a26 100644
+--- a/src/libstrongswan/crypto/hashers/hasher.c
++++ b/src/libstrongswan/crypto/hashers/hasher.c
+@@ -462,6 +462,54 @@ int hasher_signature_algorithm_to_oid(hash_algorithm_t alg, key_type_t key)
+ 				default:
+ 					return OID_UNKNOWN;
+ 			}
++		case KEY_ML_DSA_44:
++			switch (alg)
++			{
++				case HASH_IDENTITY:
++					return OID_ML_DSA_44;
++				default:
++					return OID_UNKNOWN;
++			}
++		case KEY_ML_DSA_65:
++			switch (alg)
++			{
++				case HASH_IDENTITY:
++					return OID_ML_DSA_65;
++				default:
++					return OID_UNKNOWN;
++			}
++		case KEY_ML_DSA_87:
++			switch (alg)
++			{
++				case HASH_IDENTITY:
++					return OID_ML_DSA_87;
++				default:
++					return OID_UNKNOWN;
++			}
++		case KEY_SLH_DSA_SHA2_128F:
++			switch (alg)
++			{
++				case HASH_IDENTITY:
++					return OID_SLH_DSA_SHA2_128F;
++				default:
++					return OID_UNKNOWN;
++			}
++		case KEY_FALCON_512:
++			switch (alg)
++			{
++				case HASH_IDENTITY:
++					return OID_FALCON_512;
++				default:
++					return OID_UNKNOWN;
++			}
++		case KEY_FALCON_1024:
++			switch (alg)
++			{
++				case HASH_IDENTITY:
++					return OID_FALCON_1024;
++				default:
++					return OID_UNKNOWN;
++			}
+ 		default:
+ 			return OID_UNKNOWN;
+ 	}
+@@ -488,6 +536,12 @@ hash_algorithm_t hasher_from_signature_scheme(signature_scheme_t scheme,
+ 			break;
+ 		case SIGN_ED25519:
+ 		case SIGN_ED448:
++		case SIGN_ML_DSA_44:
++		case SIGN_ML_DSA_65:
++		case SIGN_ML_DSA_87:
++		case SIGN_SLH_DSA_SHA2_128F:
++		case SIGN_FALCON_512:
++		case SIGN_FALCON_1024:
+ 			return HASH_IDENTITY;
+ 		case SIGN_RSA_EMSA_PKCS1_MD5:
+ 			return HASH_MD5;
+diff --git a/src/libstrongswan/crypto/key_exchange.c b/src/libstrongswan/crypto/key_exchange.c
+index 1abcb85dd7..4f9269153e 100644
+--- a/src/libstrongswan/crypto/key_exchange.c
++++ b/src/libstrongswan/crypto/key_exchange.c
+@@ -37,7 +37,7 @@ ENUM_NEXT(key_exchange_method_names, MODP_2048_BIT, ECP_521_BIT, MODP_1536_BIT,
+ 	"ECP_256",
+ 	"ECP_384",
+ 	"ECP_521");
+-ENUM_NEXT(key_exchange_method_names, MODP_1024_160, ML_KEM_1024, ECP_521_BIT,
++ENUM_NEXT(key_exchange_method_names, MODP_1024_160, FRODOKEM_640_AES, ECP_521_BIT,
+ 	"MODP_1024_160",
+ 	"MODP_2048_224",
+ 	"MODP_2048_256",
+@@ -53,10 +53,18 @@ ENUM_NEXT(key_exchange_method_names, MODP_1024_160, ML_KEM_1024, ECP_521_BIT,
+ 	"GOST3410_512",
+ 	"ML_KEM_512",
+ 	"ML_KEM_768",
+-	"ML_KEM_1024");
+-ENUM_NEXT(key_exchange_method_names, MODP_NULL, MODP_NULL, ML_KEM_1024,
++	"ML_KEM_1024",
++	"HQC_128",
++	"HQC_192",
++	"HQC_256",
++	"NTRU_HPS_2048_677",
++	"SNTRUP761",
++	"FRODOKEM_640_AES");
++ENUM_NEXT(key_exchange_method_names, MODP_NULL, MODP_NULL, FRODOKEM_640_AES,
+ 	"MODP_NULL");
+-ENUM_NEXT(key_exchange_method_names, MODP_CUSTOM, MODP_CUSTOM, MODP_NULL,
++ENUM_NEXT(key_exchange_method_names, CURVE_SM2, CURVE_SM2, MODP_NULL,
++	"CURVE_SM2");
++ENUM_NEXT(key_exchange_method_names, MODP_CUSTOM, MODP_CUSTOM, CURVE_SM2,
+ 	"MODP_CUSTOM");
+ ENUM_END(key_exchange_method_names, MODP_CUSTOM);
+ 
+@@ -75,7 +83,7 @@ ENUM_NEXT(key_exchange_method_names_short, MODP_2048_BIT, ECP_521_BIT, MODP_1536
+ 	"ecp256",
+ 	"ecp384",
+ 	"ecp521");
+-ENUM_NEXT(key_exchange_method_names_short, MODP_1024_160, ML_KEM_1024, ECP_521_BIT,
++ENUM_NEXT(key_exchange_method_names_short, MODP_1024_160, FRODOKEM_640_AES, ECP_521_BIT,
+ 	"modp1024s160",
+ 	"modp2048s224",
+ 	"modp2048s256",
+@@ -91,10 +99,18 @@ ENUM_NEXT(key_exchange_method_names_short, MODP_1024_160, ML_KEM_1024, ECP_521_B
+ 	"gost512",
+ 	"mlkem512",
+ 	"mlkem768",
+-	"mlkem1024");
+-ENUM_NEXT(key_exchange_method_names_short, MODP_NULL, MODP_NULL, ML_KEM_1024,
++	"mlkem1024",
++	"hqc128",
++	"hqc192",
++	"hqc256",
++	"ntruhps2048677",
++	"sntrup761",
++	"frodo640aes");
++ENUM_NEXT(key_exchange_method_names_short, MODP_NULL, MODP_NULL, FRODOKEM_640_AES,
+ 	"modpnull");
+-ENUM_NEXT(key_exchange_method_names_short, MODP_CUSTOM, MODP_CUSTOM, MODP_NULL,
++ENUM_NEXT(key_exchange_method_names_short, CURVE_SM2, CURVE_SM2, MODP_NULL,
++	"sm2");
++ENUM_NEXT(key_exchange_method_names_short, MODP_CUSTOM, MODP_CUSTOM, CURVE_SM2,
+ 	"modpcustom");
+ ENUM_END(key_exchange_method_names_short, MODP_CUSTOM);
+ 
+@@ -607,6 +623,7 @@ bool key_exchange_is_ecdh(key_exchange_method_t ke)
+ 		case ECP_512_BP:
+ 		case CURVE_25519:
+ 		case CURVE_448:
++		case CURVE_SM2:
+ 		case GOST3410_256:
+ 		case GOST3410_512:
+ 			return TRUE;
+@@ -625,6 +642,12 @@ bool key_exchange_is_kem(key_exchange_method_t ke)
+ 		case ML_KEM_512:
+ 		case ML_KEM_768:
+ 		case ML_KEM_1024:
++		case HQC_128:
++		case HQC_192:
++		case HQC_256:
++		case NTRU_HPS_2048_677:
++		case SNTRUP761:
++		case FRODOKEM_640_AES:
+ 			return TRUE;
+ 		default:
+ 			return FALSE;
+@@ -685,6 +708,9 @@ bool key_exchange_verify_pubkey(key_exchange_method_t ke, chunk_t value)
+ 		case CURVE_448:
+ 			valid = value.len == 56;
+ 			break;
++		case CURVE_SM2:
++			valid = value.len == 64;
++			break;
+ 		case GOST3410_256:
+ 			valid = value.len == 64;
+ 			break;
+@@ -694,6 +720,12 @@ bool key_exchange_verify_pubkey(key_exchange_method_t ke, chunk_t value)
+ 		case ML_KEM_512:
+ 		case ML_KEM_768:
+ 		case ML_KEM_1024:
++		case HQC_128:
++		case HQC_192:
++		case HQC_256:
++		case NTRU_HPS_2048_677:
++		case SNTRUP761:
++		case FRODOKEM_640_AES:
+ 			/* verification currently not supported, do in plugin */
+ 			valid = FALSE;
+ 			break;
+diff --git a/src/libstrongswan/crypto/key_exchange.h b/src/libstrongswan/crypto/key_exchange.h
+index bf369c9d03..903f14fa79 100644
+--- a/src/libstrongswan/crypto/key_exchange.h
++++ b/src/libstrongswan/crypto/key_exchange.h
+@@ -43,6 +43,7 @@ typedef struct diffie_hellman_params_t diffie_hellman_params_t;
+  * Curve25519 and Curve448 groups are defined in RFC 8031.
+  * GOST R 34.10-2012 groups are defined in RFC 9385.
+  * ML-KEM methods are defined in draft-ipsecme-ml-kem-ikev2.
++ * HQC methods use private use values (not yet IANA-assigned).
+  */
+ enum key_exchange_method_t {
+ 	KE_NONE       =  0,
+@@ -73,8 +74,21 @@ enum key_exchange_method_t {
+ 	ML_KEM_512    = 35,
+ 	ML_KEM_768    = 36,
+ 	ML_KEM_1024   = 37,
++	/** HQC KEM methods (private use, pending IANA assignment) */
++	HQC_128       = 38,
++	HQC_192       = 39,
++	HQC_256       = 40,
++	/** NTRU lattice KEM (NIST Round 3, private use) */
++	NTRU_HPS_2048_677 = 41,
++	/** Streamlined NTRU Prime (NIST Round 3, private use) */
++	SNTRUP761         = 42,
++	/** FrodoKEM unstructured LWE (NIST alternate, private use) */
++	FRODOKEM_640_AES  = 43,
+ 	/** insecure NULL diffie hellman group for testing, in PRIVATE USE */
+ 	MODP_NULL     = 1024,
++	/** SM2 elliptic curve (GB/T 32918) for IKEv2 KE — private-use ID,
++	 * no IANA assignment exists; backed by OpenSSL ECDH on NID_sm2 */
++	CURVE_SM2     = 1025,
+ 	/** MODP group with custom generator/prime */
+ 	/** internally used DH group with additional parameters g and p, outside
+ 	 * of PRIVATE USE (i.e. IKEv2 DH group range) so it can't be negotiated */
+diff --git a/src/libstrongswan/crypto/proposal/proposal_keywords_static.txt b/src/libstrongswan/crypto/proposal/proposal_keywords_static.txt
+index ff661e346c..e452809a1b 100644
+--- a/src/libstrongswan/crypto/proposal/proposal_keywords_static.txt
++++ b/src/libstrongswan/crypto/proposal/proposal_keywords_static.txt
+@@ -181,5 +181,12 @@ gost512,          KEY_EXCHANGE_METHOD, GOST3410_512,               0
+ mlkem512,         KEY_EXCHANGE_METHOD, ML_KEM_512,                 0
+ mlkem768,         KEY_EXCHANGE_METHOD, ML_KEM_768,                 0
+ mlkem1024,        KEY_EXCHANGE_METHOD, ML_KEM_1024,                0
++hqc128,           KEY_EXCHANGE_METHOD, HQC_128,                    0
++hqc192,           KEY_EXCHANGE_METHOD, HQC_192,                    0
++hqc256,           KEY_EXCHANGE_METHOD, HQC_256,                    0
++ntruhps2048677,   KEY_EXCHANGE_METHOD, NTRU_HPS_2048_677,          0
++sntrup761,        KEY_EXCHANGE_METHOD, SNTRUP761,                  0
++frodo640aes,      KEY_EXCHANGE_METHOD, FRODOKEM_640_AES,           0
++sm2,              KEY_EXCHANGE_METHOD, CURVE_SM2,                  0
+ noesn,            EXTENDED_SEQUENCE_NUMBERS, NO_EXT_SEQ_NUMBERS,   0
+ esn,              EXTENDED_SEQUENCE_NUMBERS, EXT_SEQ_NUMBERS,      0
+diff --git a/src/libstrongswan/networking/packet.h b/src/libstrongswan/networking/packet.h
+index 6d25c33390..0f68ca9af0 100644
+--- a/src/libstrongswan/networking/packet.h
++++ b/src/libstrongswan/networking/packet.h
+@@ -32,7 +32,7 @@ typedef struct packet_t packet_t;
+ /**
+  * Maximum packet size we handle by default
+  */
+-#define PACKET_MAX_DEFAULT 10000
++#define PACKET_MAX_DEFAULT 30000
+ 
+ /**
+  * Abstraction of an IP/UDP-Packet, contains data, sender and receiver.
+diff --git a/src/libstrongswan/plugins/openssl/openssl_ec_diffie_hellman.c b/src/libstrongswan/plugins/openssl/openssl_ec_diffie_hellman.c
+index 70ce6dde0b..cd8d435b7a 100644
+--- a/src/libstrongswan/plugins/openssl/openssl_ec_diffie_hellman.c
++++ b/src/libstrongswan/plugins/openssl/openssl_ec_diffie_hellman.c
+@@ -299,6 +299,11 @@ int openssl_ecdh_group_to_nid(key_exchange_method_t group)
+ 			return NID_brainpoolP384r1;
+ 		case ECP_512_BP:
+ 			return NID_brainpoolP512r1;
++#endif
++/* SM2 curve added in OpenSSL 1.1.1 */
++#if OPENSSL_VERSION_NUMBER >= 0x10101000L
++		case CURVE_SM2:
++			return NID_sm2;
+ #endif
+ 		default:
+ 			return 0;
+diff --git a/src/libstrongswan/plugins/openssl/openssl_plugin.c b/src/libstrongswan/plugins/openssl/openssl_plugin.c
+index ef7fe8908f..ead80c6793 100644
+--- a/src/libstrongswan/plugins/openssl/openssl_plugin.c
++++ b/src/libstrongswan/plugins/openssl/openssl_plugin.c
+@@ -687,6 +687,9 @@ METHOD(plugin_t, get_features, int,
+ 			PLUGIN_PROVIDE(KE, ECP_521_BIT),
+ 			PLUGIN_PROVIDE(KE, ECP_224_BIT),
+ 			PLUGIN_PROVIDE(KE, ECP_192_BIT),
++#if OPENSSL_VERSION_NUMBER >= 0x10101000L
++			PLUGIN_PROVIDE(KE, CURVE_SM2),
++#endif
+ #if OPENSSL_VERSION_NUMBER >= 0x10002000L
+ 			PLUGIN_PROVIDE(KE, ECP_256_BP),
+ 			PLUGIN_PROVIDE(KE, ECP_384_BP),
+diff --git a/src/libstrongswan/plugins/pem/pem_plugin.c b/src/libstrongswan/plugins/pem/pem_plugin.c
+index d46906168e..2c38b76a84 100644
+--- a/src/libstrongswan/plugins/pem/pem_plugin.c
++++ b/src/libstrongswan/plugins/pem/pem_plugin.c
+@@ -67,6 +67,21 @@ METHOD(plugin_t, get_features, int,
+ 		PLUGIN_REGISTER(PRIVKEY, pem_private_key_load, FALSE),
+ 			PLUGIN_PROVIDE(PRIVKEY, KEY_ED448),
+ 				PLUGIN_DEPENDS(PRIVKEY, KEY_ED448),
++		PLUGIN_REGISTER(PRIVKEY, pem_private_key_load, FALSE),
++			PLUGIN_PROVIDE(PRIVKEY, KEY_ML_DSA_44),
++				PLUGIN_DEPENDS(PRIVKEY, KEY_ML_DSA_44),
++		PLUGIN_REGISTER(PRIVKEY, pem_private_key_load, FALSE),
++			PLUGIN_PROVIDE(PRIVKEY, KEY_ML_DSA_65),
++				PLUGIN_DEPENDS(PRIVKEY, KEY_ML_DSA_65),
++		PLUGIN_REGISTER(PRIVKEY, pem_private_key_load, FALSE),
++			PLUGIN_PROVIDE(PRIVKEY, KEY_ML_DSA_87),
++				PLUGIN_DEPENDS(PRIVKEY, KEY_ML_DSA_87),
++			PLUGIN_PROVIDE(PRIVKEY, KEY_SLH_DSA_SHA2_128F),
++				PLUGIN_DEPENDS(PRIVKEY, KEY_SLH_DSA_SHA2_128F),
++			PLUGIN_PROVIDE(PRIVKEY, KEY_FALCON_512),
++				PLUGIN_DEPENDS(PRIVKEY, KEY_FALCON_512),
++			PLUGIN_PROVIDE(PRIVKEY, KEY_FALCON_1024),
++				PLUGIN_DEPENDS(PRIVKEY, KEY_FALCON_1024),
+ 
+ 		/* public key PEM decoding */
+ 		PLUGIN_REGISTER(PUBKEY, pem_public_key_load, FALSE),
+@@ -87,6 +102,21 @@ METHOD(plugin_t, get_features, int,
+ 		PLUGIN_REGISTER(PUBKEY, pem_public_key_load, FALSE),
+ 			PLUGIN_PROVIDE(PUBKEY, KEY_ED448),
+ 				PLUGIN_DEPENDS(PUBKEY, KEY_ED448),
++		PLUGIN_REGISTER(PUBKEY, pem_public_key_load, FALSE),
++			PLUGIN_PROVIDE(PUBKEY, KEY_ML_DSA_44),
++				PLUGIN_DEPENDS(PUBKEY, KEY_ML_DSA_44),
++		PLUGIN_REGISTER(PUBKEY, pem_public_key_load, FALSE),
++			PLUGIN_PROVIDE(PUBKEY, KEY_ML_DSA_65),
++				PLUGIN_DEPENDS(PUBKEY, KEY_ML_DSA_65),
++		PLUGIN_REGISTER(PUBKEY, pem_public_key_load, FALSE),
++			PLUGIN_PROVIDE(PUBKEY, KEY_ML_DSA_87),
++				PLUGIN_DEPENDS(PUBKEY, KEY_ML_DSA_87),
++			PLUGIN_PROVIDE(PUBKEY, KEY_SLH_DSA_SHA2_128F),
++				PLUGIN_DEPENDS(PUBKEY, KEY_SLH_DSA_SHA2_128F),
++			PLUGIN_PROVIDE(PUBKEY, KEY_FALCON_512),
++				PLUGIN_DEPENDS(PUBKEY, KEY_FALCON_512),
++			PLUGIN_PROVIDE(PUBKEY, KEY_FALCON_1024),
++				PLUGIN_DEPENDS(PUBKEY, KEY_FALCON_1024),
+ 
+ 		/* certificate PEM decoding */
+ 		PLUGIN_REGISTER(CERT_DECODE, pem_certificate_load, FALSE),
+diff --git a/src/libstrongswan/plugins/pkcs8/pkcs8_builder.c b/src/libstrongswan/plugins/pkcs8/pkcs8_builder.c
+index defaac19d4..f2fef0fc45 100644
+--- a/src/libstrongswan/plugins/pkcs8/pkcs8_builder.c
++++ b/src/libstrongswan/plugins/pkcs8/pkcs8_builder.c
+@@ -89,6 +89,30 @@ static private_key_t *parse_private_key(chunk_t blob)
+ 						type = KEY_ED448;
+ 						part = BUILD_EDDSA_PRIV_ASN1_DER;
+ 						break;
++					case OID_ML_DSA_44:
++						type = KEY_ML_DSA_44;
++						part = BUILD_BLOB;
++						break;
++					case OID_ML_DSA_65:
++						type = KEY_ML_DSA_65;
++						part = BUILD_BLOB;
++						break;
++					case OID_ML_DSA_87:
++						type = KEY_ML_DSA_87;
++						part = BUILD_BLOB;
++						break;
++					case OID_SLH_DSA_SHA2_128F:
++						type = KEY_SLH_DSA_SHA2_128F;
++						part = BUILD_BLOB;
++						break;
++					case OID_FALCON_512:
++						type = KEY_FALCON_512;
++						part = BUILD_BLOB;
++						break;
++					case OID_FALCON_1024:
++						type = KEY_FALCON_1024;
++						part = BUILD_BLOB;
++						break;
+ 					default:
+ 						/* key type not supported */
+ 						goto end;
+diff --git a/src/libstrongswan/plugins/pkcs8/pkcs8_plugin.c b/src/libstrongswan/plugins/pkcs8/pkcs8_plugin.c
+index 44b0b1649b..cb1fa77595 100644
+--- a/src/libstrongswan/plugins/pkcs8/pkcs8_plugin.c
++++ b/src/libstrongswan/plugins/pkcs8/pkcs8_plugin.c
+@@ -49,6 +49,12 @@ METHOD(plugin_t, get_features, int,
+ 			PLUGIN_PROVIDE(PRIVKEY, KEY_ECDSA),
+ 			PLUGIN_PROVIDE(PRIVKEY, KEY_ED25519),
+ 			PLUGIN_PROVIDE(PRIVKEY, KEY_ED448),
++			PLUGIN_PROVIDE(PRIVKEY, KEY_ML_DSA_44),
++			PLUGIN_PROVIDE(PRIVKEY, KEY_ML_DSA_65),
++			PLUGIN_PROVIDE(PRIVKEY, KEY_ML_DSA_87),
++			PLUGIN_PROVIDE(PRIVKEY, KEY_SLH_DSA_SHA2_128F),
++			PLUGIN_PROVIDE(PRIVKEY, KEY_FALCON_512),
++			PLUGIN_PROVIDE(PRIVKEY, KEY_FALCON_1024),
+ 	};
+ 	*features = f;
+ 	return countof(f);
+diff --git a/src/pki/commands/gen.c b/src/pki/commands/gen.c
+index bedde19014..32a1809a86 100644
+--- a/src/pki/commands/gen.c
++++ b/src/pki/commands/gen.c
+@@ -53,6 +53,30 @@ static int gen()
+ 				{
+ 					type = KEY_ED448;
+ 				}
++				else if (streq(arg, "ml-dsa-44"))
++				{
++					type = KEY_ML_DSA_44;
++				}
++				else if (streq(arg, "ml-dsa-65"))
++				{
++					type = KEY_ML_DSA_65;
++				}
++				else if (streq(arg, "ml-dsa-87"))
++				{
++					type = KEY_ML_DSA_87;
++				}
++				else if (streq(arg, "slh-dsa-128f"))
++				{
++					type = KEY_SLH_DSA_SHA2_128F;
++				}
++				else if (streq(arg, "falcon-512"))
++				{
++					type = KEY_FALCON_512;
++				}
++				else if (streq(arg, "falcon-1024"))
++				{
++					type = KEY_FALCON_1024;
++				}
+ 				else
+ 				{
+ 					return command_usage("invalid key type");
+@@ -167,7 +191,7 @@ static void __attribute__ ((constructor))reg()
+ {
+ 	command_register((command_t) {
+ 		gen, 'g', "gen", "generate a new private key",
+-		{"[--type rsa|ecdsa|ed25519|ed448] [--size bits] [--safe-primes]",
++		{"[--type rsa|ecdsa|ed25519|ed448|ml-dsa-44|ml-dsa-65|ml-dsa-87|slh-dsa-128f|falcon-512|falcon-1024] [--size bits] [--safe-primes]",
+ 		 "[--shares n] [--threshold l] [--outform der|pem]"},
+ 		{
+ 			{"help",		'h', 0, "show usage information"},
+diff --git a/src/pki/commands/pub.c b/src/pki/commands/pub.c
+index a9fd8f3884..c5c8ccdae1 100644
+--- a/src/pki/commands/pub.c
++++ b/src/pki/commands/pub.c
+@@ -55,6 +55,36 @@ static int pub()
+ 					type = CRED_PRIVATE_KEY;
+ 					subtype = KEY_ECDSA;
+ 				}
++				else if (streq(arg, "ml-dsa-44"))
++				{
++					type = CRED_PRIVATE_KEY;
++					subtype = KEY_ML_DSA_44;
++				}
++				else if (streq(arg, "ml-dsa-65"))
++				{
++					type = CRED_PRIVATE_KEY;
++					subtype = KEY_ML_DSA_65;
++				}
++				else if (streq(arg, "ml-dsa-87"))
++				{
++					type = CRED_PRIVATE_KEY;
++					subtype = KEY_ML_DSA_87;
++				}
++				else if (streq(arg, "slh-dsa-128f"))
++				{
++					type = CRED_PRIVATE_KEY;
++					subtype = KEY_SLH_DSA_SHA2_128F;
++				}
++				else if (streq(arg, "falcon-512"))
++				{
++					type = CRED_PRIVATE_KEY;
++					subtype = KEY_FALCON_512;
++				}
++				else if (streq(arg, "falcon-1024"))
++				{
++					type = CRED_PRIVATE_KEY;
++					subtype = KEY_FALCON_1024;
++				}
+ 				else if (streq(arg, "priv"))
+ 				{
+ 					type = CRED_PRIVATE_KEY;
+diff --git a/src/pki/commands/self.c b/src/pki/commands/self.c
+index 999b62b070..3eed63c6d3 100644
+--- a/src/pki/commands/self.c
++++ b/src/pki/commands/self.c
+@@ -107,6 +107,30 @@ static int self()
+ 				{
+ 					type = KEY_ED448;
+ 				}
++				else if (streq(arg, "ml-dsa-44"))
++				{
++					type = KEY_ML_DSA_44;
++				}
++				else if (streq(arg, "ml-dsa-65"))
++				{
++					type = KEY_ML_DSA_65;
++				}
++				else if (streq(arg, "ml-dsa-87"))
++				{
++					type = KEY_ML_DSA_87;
++				}
++				else if (streq(arg, "slh-dsa-128f"))
++				{
++					type = KEY_SLH_DSA_SHA2_128F;
++				}
++				else if (streq(arg, "falcon-512"))
++				{
++					type = KEY_FALCON_512;
++				}
++				else if (streq(arg, "falcon-1024"))
++				{
++					type = KEY_FALCON_1024;
++				}
+ 				else if (streq(arg, "priv"))
+ 				{
+ 					type = KEY_ANY;

@@ -1,0 +1,10 @@
+name,config,proposal,initiator_limit,responder_limit,expected_success,request_bytes,response_bytes,observed_request_bytes,observed_response_bytes,authenticated,passed
+boundary-b-minus-1-mlkem768,primary-mlkem768,aes256gcm16-prfsha384-mlkem768,1383,1400,False,1384,1296,,,False,True
+boundary-b-mlkem768,primary-mlkem768,aes256gcm16-prfsha384-mlkem768,1384,1384,True,1384,1296,1384,1296,True,True
+disabled-hqc128,primary-hqc128,aes256gcm16-prfsha384-hqc128,0,0,True,2449,4641,2449,4641,True,True
+initiator1400-hqc128,primary-hqc128,aes256gcm16-prfsha384-hqc128,1400,1400,False,2449,4641,,,False,True
+limit1400-classical,classical-ecp256,aes256gcm16-prfsha384-ecp256,1400,1400,True,264,272,264,272,True,True
+limit1400-ke1-hqc128,ke1-hqc128,aes256gcm16-prfsha384-ecp256-ke1_hqc128,1400,1400,True,280,288,280,288,True,True
+limit1400-mlkem768,primary-mlkem768,aes256gcm16-prfsha384-mlkem768,1400,1400,True,1384,1296,1384,1296,True,True
+responder1400-hqc128,primary-hqc128,aes256gcm16-prfsha384-hqc128,0,1400,False,2449,4641,2449,,False,True
+responder3000-hqc128,primary-hqc128,aes256gcm16-prfsha384-hqc128,0,3000,False,2449,4641,2449,,False,True

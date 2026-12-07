@@ -1,0 +1,155 @@
+diff --git a/conf/options/charon.opt b/conf/options/charon.opt
+index 478405cb30..612d24a9d4 100644
+--- a/conf/options/charon.opt
++++ b/conf/options/charon.opt
+@@ -203,5 +203,14 @@ charon.ikesa_table_size = 1
+ 	Size of the IKE_SA hash table.
+ 
++charon.max_ike_sa_init_size = 0
++	Optional hardening limit for the complete IKE message size, in bytes, of
++	inbound and outbound IKE_SA_INIT requests and responses.  The value includes
++	the 28-byte IKE header and all IKE payloads, but excludes IP/UDP headers and
++	retransmissions.  A value of 0 disables the policy.  The policy does not
++	apply to IKE_INTERMEDIATE, IKE_FOLLOWUP_KE or CREATE_CHILD_SA exchanges and
++	is not a path-MTU measurement.  Rejected messages are logged with their
++	direction, measured size and configured limit.
++
+ charon.inactivity_close_ike = no
+ 	Whether to close IKE_SA if the only CHILD_SA closed due to inactivity.
+ 
+diff --git a/src/libcharon/sa/ikev2/tasks/ike_init.c b/src/libcharon/sa/ikev2/tasks/ike_init.c
+index 44a89f9eb2..c53afe54b8 100644
+--- a/src/libcharon/sa/ikev2/tasks/ike_init.c
++++ b/src/libcharon/sa/ikev2/tasks/ike_init.c
+@@ -474,6 +474,39 @@ static bool build_payloads(private_ike_init_t *this, message_t *message)
+ 	return TRUE;
+ }
+ 
++/**
++ * Enforce an optional byte budget for complete inbound IKE_SA_INIT messages.
++ *
++ * The budget covers the encoded IKE header and all IKE payloads.  It
++ * deliberately excludes IP/UDP headers, is not inferred from the path MTU and
++ * does not apply to protected additional key exchanges or rekeying.
++ */
++static bool oversized_ike_sa_init_inbound(message_t *message, const char *role)
++{
++	chunk_t encoded;
++	size_t size;
++	int configured;
++
++	if (message->get_exchange_type(message) != IKE_SA_INIT)
++	{
++		return FALSE;
++	}
++	configured = lib->settings->get_int(lib->settings,
++									   "%s.max_ike_sa_init_size", 0, lib->ns);
++	if (configured <= 0)
++	{
++		return FALSE;
++	}
++
++	encoded = message->get_packet_data(message);
++	size = encoded.len;
++
++	DBG1(DBG_IKE, "IKE_SA_INIT size policy: role=%s direction=inbound "
++		 "size=%zu limit=%d decision=%s", role, size, configured,
++		 size > configured ? "reject" : "allow");
++	return size > configured;
++}
++
+ /**
+  * Process the SA payload and select a proposal
+  */
+@@ -970,6 +1003,11 @@ METHOD(task_t, process_r,  status_t,
+ 	DBG0(DBG_IKE, "%H is initiating an IKE_SA", message->get_source(message));
+ 	this->ike_sa->set_state(this->ike_sa, IKE_CONNECTING);
+ 
++	if (!this->old_sa &&
++		oversized_ike_sa_init_inbound(message, "responder"))
++	{
++		return FAILED;
++	}
+ 	if (!generate_nonce(this))
+ 	{
+ 		return FAILED;
+@@ -1244,6 +1282,11 @@ METHOD(task_t, pre_process_i, status_t,
+ 	enumerator_t *enumerator;
+ 	payload_t *payload;
+ 
++	if (!this->old_sa &&
++		oversized_ike_sa_init_inbound(message, "initiator"))
++	{
++		return FAILED;
++	}
+ 	/* check for erroneous notifies */
+ 	enumerator = message->create_payload_enumerator(message);
+ 	while (enumerator->enumerate(enumerator, &payload))
+diff --git a/src/libcharon/sa/ike_sa.c b/src/libcharon/sa/ike_sa.c
+index 1c6af1137e..e54bf8e5e7 100644
+--- a/src/libcharon/sa/ike_sa.c
++++ b/src/libcharon/sa/ike_sa.c
+@@ -1324,6 +1324,37 @@ static void update_hosts(private_ike_sa_t *this, host_t *new_me,
+ 	}
+ }
+ 
++/**
++ * Enforce the optional IKE_SA_INIT budget after wire encoding.
++ */
++static bool oversized_ike_sa_init_outbound(private_ike_sa_t *this,
++											message_t *message, packet_t *packet)
++{
++	chunk_t encoded;
++	size_t size;
++	int configured;
++	const char *role;
++
++	if (message->get_exchange_type(message) != IKE_SA_INIT)
++	{
++		return FALSE;
++	}
++	configured = lib->settings->get_int(lib->settings,
++									   "%s.max_ike_sa_init_size", 0, lib->ns);
++	if (configured <= 0)
++	{
++		return FALSE;
++	}
++	encoded = packet->get_data(packet);
++	size = encoded.len;
++	role = this->ike_sa_id->is_initiator(this->ike_sa_id) ?
++														 "initiator" : "responder";
++	DBG1(DBG_IKE, "IKE_SA_INIT size policy: role=%s direction=outbound "
++		 "size=%zu limit=%d decision=%s", role, size, configured,
++		 size > configured ? "reject" : "allow");
++	return size > configured;
++}
++
+ METHOD(ike_sa_t, generate_message, status_t,
+ 	private_ike_sa_t *this, message_t *message, packet_t **packet)
+ {
+@@ -1333,6 +1364,12 @@ METHOD(ike_sa_t, generate_message, status_t,
+ 	if (message->is_encoded(message))
+ 	{	/* already encoded in task, but set DSCP value */
+ 		*packet = message->get_packet(message);
++		if (oversized_ike_sa_init_outbound(this, message, *packet))
++		{
++			(*packet)->destroy(*packet);
++			*packet = NULL;
++			return FAILED;
++		}
+ 		set_dscp(this, *packet);
+ 		return SUCCESS;
+ 	}
+@@ -1342,6 +1379,12 @@ METHOD(ike_sa_t, generate_message, status_t,
+ 	status = message->generate(message, this->keymat, packet);
+ 	if (status == SUCCESS)
+ 	{
++		if (oversized_ike_sa_init_outbound(this, message, *packet))
++		{
++			(*packet)->destroy(*packet);
++			*packet = NULL;
++			return FAILED;
++		}
+ 		set_dscp(this, *packet);
+ 		charon->bus->message(charon->bus, message, FALSE, FALSE);
+ 	}

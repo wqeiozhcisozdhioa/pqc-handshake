@@ -1,0 +1,3 @@
+build,target,library,sha256
+Ref-C,-mcpu=native,liboqs.so.0.15.0,37cb4910e5b80768c5028df90d49f4927f04044a1baa7b3c6e969bcaeb644d40
+Ref-C,-march=armv8-a+crypto,liboqs.so.0.15.0,37cb4910e5b80768c5028df90d49f4927f04044a1baa7b3c6e969bcaeb644d40

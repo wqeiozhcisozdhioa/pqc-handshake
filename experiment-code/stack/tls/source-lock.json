@@ -1,0 +1,51 @@
+{
+  "liboqs": {
+    "version": "0.15.0",
+    "commit": "f28cef1199553a71264269c86f0d13f90906e51f",
+    "repository": "https://github.com/open-quantum-safe/liboqs.git",
+    "required_nondefault_options": ["OQS_ENABLE_KEM_HQC=ON"]
+  },
+  "oqs_provider": {
+    "commit": "5fd81fb47a277d827d9a1a6ee27a12af5c1b1a6e",
+    "repository": "https://github.com/open-quantum-safe/oqs-provider.git",
+    "patch": "oqs-provider-modified.patch",
+    "patch_sha256": "5a4453f470ea7fa699b72734bf966afe834000bf1e3d2f2edf34b248ad32d6e0"
+  },
+  "openssl": {
+    "version": "3.2.1",
+    "archive": "openssl-3.2.1.tar.gz",
+    "source_url": "https://github.com/openssl/openssl/releases/download/openssl-3.2.1/openssl-3.2.1.tar.gz",
+    "sha256": "83c7329fe52c850677d75e5d0b0ca245309b97e8ecbcfdc1dfdc4ab9fac35b39"
+  },
+  "historical_runtime_sha256": {
+    "openssl": "251adbada1fa49534b5d905b8ac3055e9cac7dd46a5bb97afa05c824be6668f3",
+    "libssl_so_3": "f4875050cd4f151874f444d5d10994d3c48508aa3044925b38b9a84a3f481a5a",
+    "libcrypto_so_3": "93856deab7f74cb4fafab1ef239715f77b699edaf00e510ef766ce1a788e97c5",
+    "oqsprovider_so": "9272312a9e68eaf868096e8009467d8af8566c9e090ac3f51d80599bf4bd8d88",
+    "liboqs_ref": "37cb4910e5b80768c5028df90d49f4927f04044a1baa7b3c6e969bcaeb644d40",
+    "liboqs_kem_neon": "b6c26964b390a62c322ddba3d44f4d01294d30ee005aa9b56949279a9f15fc24",
+    "liboqs_full_neon": "3127ef3fd59d16ea4f5fd9c452afd5f044de1f43b666a68dfc8c078b03cc0e24"
+  },
+  "measured_vm_toolchain": {
+    "host": "Apple M1 Pro, 8 cores, 16 GB RAM",
+    "hypervisor": "VMware",
+    "guest": "Ubuntu 20.04.6 LTS, 2 vCPU",
+    "os_kernel": "Linux 5.4.0-216-generic aarch64",
+    "gcc": "9.4.0",
+    "cmake": "3.16.3",
+    "make": "4.2.1",
+    "perl": "5.30.0",
+    "python": "3.8.10",
+    "glibc": "2.31",
+    "git": "2.25.1",
+    "tcpdump": "4.9.3",
+    "libpcap": "1.9.1",
+    "tshark_initiator": "3.2.3",
+    "tshark_responder": "not installed"
+  },
+  "dynamic_linkage": {
+    "tls_protocol_layer": "OpenSSL 3.2.1 / libcrypto.so.3",
+    "liboqs_all_modes": "Ubuntu libssl1.1 1.1.1f-1ubuntu2.24 / libcrypto.so.1.1",
+    "note": "The dual versioned libcrypto mapping is the measured configuration and is held constant across Ref-C, KEM-only-NEON, and Full-NEON."
+  }
+}

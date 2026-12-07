@@ -1,0 +1,18 @@
+diff --git a/src/libcharon/sa/ike_sa.c b/src/libcharon/sa/ike_sa.c
+--- a/src/libcharon/sa/ike_sa.c
++++ b/src/libcharon/sa/ike_sa.c
+@@ -1439,5 +1439,14 @@ METHOD(ike_sa_t, generate_message_fragmented, status_t,
+ 		}
+ 	}
++	/* IKE_SA_INIT is not eligible for encrypted IKE fragmentation.  Route
++	 * it through normal generation so the encoded-size policy also covers
++	 * responses after the peer has advertised fragmentation support. */
++	if (this->version == IKEV2 &&
++		message->get_exchange_type(message) == IKE_SA_INIT)
++	{
++		use_frags = FALSE;
++	}
++
+ 	if (!use_frags)
+ 	{
+ 		status = generate_message(this, message, &packet);

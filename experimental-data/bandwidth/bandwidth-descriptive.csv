@@ -1,0 +1,85 @@
+protocol,configuration,bandwidth_mbps,build,observations,blocks,median_ms,metric
+TLS,hybrid-mldsa,,fullneon,80,8,0.7495446577571179,External monotonic window-average connection cost
+TLS,hybrid-mldsa,,refc,80,8,0.8954835903882905,External monotonic window-average connection cost
+TLS,hybrid-mldsa,0.5,fullneon,80,8,315.9829619333333,External monotonic window-average connection cost
+TLS,hybrid-mldsa,0.5,refc,80,8,316.4427831666667,External monotonic window-average connection cost
+TLS,hybrid-mldsa,1.0,fullneon,80,8,159.3195972631579,External monotonic window-average connection cost
+TLS,hybrid-mldsa,1.0,refc,80,8,159.66988936842105,External monotonic window-average connection cost
+TLS,hybrid-mldsa,5.0,fullneon,80,8,35.2781146746238,External monotonic window-average connection cost
+TLS,hybrid-mldsa,5.0,refc,80,8,35.51616920749299,External monotonic window-average connection cost
+TLS,hybrid-mldsa,10.0,fullneon,80,8,19.49542255844156,External monotonic window-average connection cost
+TLS,hybrid-mldsa,10.0,refc,80,8,19.739038361842105,External monotonic window-average connection cost
+TLS,hybrid-mldsa,100.0,fullneon,80,8,2.6694241664248195,External monotonic window-average connection cost
+TLS,hybrid-mldsa,100.0,refc,80,8,2.5981642724421734,External monotonic window-average connection cost
+TLS,hybrid-mldsa,1000.0,fullneon,80,8,0.8481013495916863,External monotonic window-average connection cost
+TLS,hybrid-mldsa,1000.0,refc,80,8,1.0035866018735364,External monotonic window-average connection cost
+TLS,pure-falcon,,fullneon,80,8,0.5811046647155573,External monotonic window-average connection cost
+TLS,pure-falcon,,refc,80,8,4.1108314132217085,External monotonic window-average connection cost
+TLS,pure-falcon,0.5,fullneon,80,8,145.67730547738097,External monotonic window-average connection cost
+TLS,pure-falcon,0.5,refc,80,8,145.49787583333335,External monotonic window-average connection cost
+TLS,pure-falcon,1.0,fullneon,80,8,74.3762704875,External monotonic window-average connection cost
+TLS,pure-falcon,1.0,refc,80,8,74.70096835,External monotonic window-average connection cost
+TLS,pure-falcon,5.0,fullneon,80,8,17.04904070300462,External monotonic window-average connection cost
+TLS,pure-falcon,5.0,refc,80,8,15.375167533333332,External monotonic window-average connection cost
+TLS,pure-falcon,10.0,fullneon,80,8,9.923257243377483,External monotonic window-average connection cost
+TLS,pure-falcon,10.0,refc,80,8,9.116353867504836,External monotonic window-average connection cost
+TLS,pure-falcon,100.0,fullneon,80,8,1.1523381674347157,External monotonic window-average connection cost
+TLS,pure-falcon,100.0,refc,80,8,4.535744442598187,External monotonic window-average connection cost
+TLS,pure-falcon,1000.0,fullneon,80,8,0.668752366835891,External monotonic window-average connection cost
+TLS,pure-falcon,1000.0,refc,80,8,4.195095061538462,External monotonic window-average connection cost
+TLS,pure-mldsa,,fullneon,80,8,0.5703844417139761,External monotonic window-average connection cost
+TLS,pure-mldsa,,refc,80,8,0.7191656340206185,External monotonic window-average connection cost
+TLS,pure-mldsa,0.5,fullneon,80,8,314.18257255000003,External monotonic window-average connection cost
+TLS,pure-mldsa,0.5,refc,80,8,314.37412183333333,External monotonic window-average connection cost
+TLS,pure-mldsa,1.0,fullneon,80,8,158.07661586842102,External monotonic window-average connection cost
+TLS,pure-mldsa,1.0,refc,80,8,158.34981731578947,External monotonic window-average connection cost
+TLS,pure-mldsa,5.0,fullneon,80,8,34.423653586206896,External monotonic window-average connection cost
+TLS,pure-mldsa,5.0,refc,80,8,34.62510703321304,External monotonic window-average connection cost
+TLS,pure-mldsa,10.0,fullneon,80,8,18.73083025,External monotonic window-average connection cost
+TLS,pure-mldsa,10.0,refc,80,8,19.058602303192778,External monotonic window-average connection cost
+TLS,pure-mldsa,100.0,fullneon,80,8,2.6337529066859973,External monotonic window-average connection cost
+TLS,pure-mldsa,100.0,refc,80,8,2.5260168283807722,External monotonic window-average connection cost
+TLS,pure-mldsa,1000.0,fullneon,80,8,0.677741626559677,External monotonic window-average connection cost
+TLS,pure-mldsa,1000.0,refc,80,8,0.8468273871013265,External monotonic window-average connection cost
+IKEv2/IPsec,hybrid-mldsa,,refc,800,8,3.7950625000000002,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,hybrid-mldsa,,fullneon,800,8,3.4742290000000002,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,hybrid-mldsa,1000.0,refc,800,8,3.919375,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,hybrid-mldsa,1000.0,fullneon,800,8,3.565791,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,hybrid-mldsa,100.0,refc,800,8,5.0138545,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,hybrid-mldsa,100.0,fullneon,800,8,4.765167,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,hybrid-mldsa,10.0,refc,800,8,21.786937,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,hybrid-mldsa,10.0,fullneon,800,8,21.5080205,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,hybrid-mldsa,5.0,refc,800,8,40.456375,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,hybrid-mldsa,5.0,fullneon,800,8,40.14875,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,hybrid-mldsa,1.0,refc,800,8,189.545271,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,hybrid-mldsa,1.0,fullneon,800,8,189.24775,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,hybrid-mldsa,0.5,refc,800,8,375.8767085,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,hybrid-mldsa,0.5,fullneon,800,8,375.56179199999997,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-mldsa,,refc,800,8,3.189437,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-mldsa,,fullneon,800,8,2.9022915,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-mldsa,1000.0,refc,800,8,3.254021,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-mldsa,1000.0,fullneon,800,8,2.9848749999999997,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-mldsa,100.0,refc,800,8,4.325791499999999,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-mldsa,100.0,fullneon,800,8,4.071417,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-mldsa,10.0,refc,800,8,20.826646,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-mldsa,10.0,fullneon,800,8,20.549417,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-mldsa,5.0,refc,800,8,39.053062,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-mldsa,5.0,fullneon,800,8,38.787896,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-mldsa,1.0,refc,800,8,184.99964549999999,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-mldsa,1.0,fullneon,800,8,184.7027085,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-mldsa,0.5,refc,800,8,367.27212499999996,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-mldsa,0.5,fullneon,800,8,367.0028125,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-falcon,,refc,800,8,9.7939165,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-falcon,,fullneon,800,8,2.4791045,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-falcon,1000.0,refc,800,8,9.860208499999999,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-falcon,1000.0,fullneon,800,8,2.5258955,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-falcon,100.0,refc,800,8,10.201791,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-falcon,100.0,fullneon,800,8,2.955812,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-falcon,10.0,refc,800,8,16.710271,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-falcon,10.0,fullneon,800,8,9.4757505,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-falcon,5.0,refc,800,8,23.935771000000003,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-falcon,5.0,fullneon,800,8,16.7413125,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-falcon,1.0,refc,800,8,81.958271,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-falcon,1.0,fullneon,800,8,74.75216649999999,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-falcon,0.5,refc,800,8,154.335625,Internal initiator RAW IKE establishment latency
+IKEv2/IPsec,pure-falcon,0.5,fullneon,800,8,147.182459,Internal initiator RAW IKE establishment latency
